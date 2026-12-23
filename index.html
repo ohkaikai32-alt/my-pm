@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>個人專案管理</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen p-4 md:p-8">
+  <div class="max-w-5xl mx-auto">
+    <!-- Header -->
+    <header class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+      <div>
+        <h1 class="text-2xl font-bold text-slate-900">專案管理系統</h1>
+        <p class="text-sm text-slate-500">資料同步至 Google Sheets ＆ Google 日曆</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- 視圖切換 -->
+        <div class="inline-flex rounded-lg border bg-white p-1">
+          <button id="btnList" onclick="switchView('list')" class="px-3 py-1.5 text-sm rounded-md font-medium bg-slate-900 text-white">清單與進度</button>
+          <button id="btnKanban" onclick="switchView('kanban')" class="px-3 py-1.5 text-sm rounded-md font-medium text-slate-600 hover:text-slate-900">看板拖拉</button>
+        </div>
+        <select id="projectFilter" class="px-3 py-2 border rounded-lg bg-white text-sm">
+          <option value="ALL">所有專案</option>
+        </select>
+        <button onclick="openModal()" class="px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-medium hover:bg-slate-700">
+          ＋ 新增項目
+        </button>
+      </div>
+    </header>
+
+    <!-- 整體統計 -->
+    <div id="stats" class="grid grid-cols-3 gap-3 mb-6 text-center"></div>
+
+    <!-- Loading -->
+    <div id="loading" class="text-center py-12 text-slate-400">載入資料中...</div>
+
+    <!-- 視圖 1：清單與專案進度條 -->
+    <div id="listView" class="space-y-6 hidden"></div>
+
+    <!-- 視圖 2：看板拖拉 (Kanban) -->
+    <div id="kanbanView" class="grid grid-cols-1 md:grid-cols-3 gap-4 hidden"></div>
+  </div>
+
+  <!-- Modal -->
+  <div id="modal" class="fixed inset-0 bg-black/40 hidden items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-xl max-w-md w-full p-6 shadow-xl">
+      <h2 id="modalTitle" class="text-lg font-bold mb-4">新增項目</h2>
+      <form id="taskForm" class="space-y-3">
+        <input type="hidden" id="itemId" />
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">專案名稱</label>
+          <input id="project" list="projectSuggestions" required placeholder="例如：證照考試、副業經營" class="w-full px-3 py-2 border rounded-lg text-sm" />
+          <datalist id="projectSuggestions"></datalist>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">項目名稱</label>
+          <input id="title" required placeholder="輸入要完成的項目" class="w-full px-3 py-2 border rounded-lg text-sm" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">狀態</label>
+            <select id="status" class="w-full px-3 py-2 border rounded-lg text-sm bg-white">
+              <option value="待辦">待辦</option>
+              <option value="進行中">進行中</option>
+              <option value="已完成">已完成</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">提醒時間</label>
+            <input id="dueDate" type="datetime-local" class="w-full px-3 py-2 border rounded-lg text-sm" />
+          </div>
+        </div>
+        <label class="flex items-center gap-2 text-sm text-slate-700 pt-1">
+          <input id="remind" type="checkbox" class="rounded" />
+          同步新增到 Google 日曆（提前 15 分鐘提醒）
+        </label>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">備註</label>
+          <textarea id="note" rows="3" placeholder="補充細節、連結或注意事項..." class="w-full px-3 py-2 border rounded-lg text-sm"></textarea>
+        </div>
+        <div class="flex justify-end gap-2 pt-3">
+          <button type="button" onclick="closeModal()" class="px-4 py-2 border rounded-lg text-sm">取消</button>
+          <button type="submit" id="saveBtn" class="px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-medium">儲存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    // ======= 請替換成你的 GAS 部署資訊 =======
+    const API_URL = 'https://script.google.com/macros/s/你的ID/exec';
+    const API_TOKEN = 'my_secret_token_123';
+    // =========================================
+
+    const STATUSES = ['待辦', '進行中', '已完成'];
+    const STATUS_BADGE = {
+      '待辦': 'bg-slate-100 text-slate-700',
+      '進行中': 'bg-blue-100 text-blue-700',
+      '已完成': 'bg-emerald-100 text-emerald-700'
+    };
+
+    let allItems = [];
+    let currentView = 'list';
+    let draggedId = null;
+
+    async function loadTasks() {
+      document.getElementById('loading').classList.remove('hidden');
+      try {
+        const res = await fetch(`${API_URL}?token=${encodeURIComponent(API_TOKEN)}`);
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error);
+        allItems = data.items || [];
+        updateProjectFilters();
+        render();
+      } catch (e) {
+        alert('讀取失敗：' + e.message);
+      } finally {
+        document.getElementById('loading').classList.add('hidden');
+      }
+    }
+
+    function switchView(view) {
+      currentView = view;
+      document.getElementById('btnList').className = view === 'list'
+        ? 'px-3 py-1.5 text-sm rounded-md font-medium bg-slate-900 text-white'
+        : 'px-3 py-1.5 text-sm rounded-md font-medium text-slate-600 hover:text-slate-900';
+      document.getElementById('btnKanban').className = view === 'kanban'
+        ? 'px-3 py-1.5 text-sm rounded-md font-medium bg-slate-900 text-white'
+        : 'px-3 py-1.5 text-sm rounded-md font-medium text-slate-600 hover:text-slate-900';
+      render();
+    }
+
+    function updateProjectFilters() {
+      const projects = [...new Set(allItems.map(i => i.project).filter(Boolean))];
+      const filter = document.getElementById('projectFilter');
+      const current = filter.value;
+      filter.innerHTML = '<option value="ALL">所有專案</option>' +
+        projects.map(p => `<option value="${p}">${p}</option>`).join('');
+      if (projects.includes(current)) filter.value = current;
+
+      document.getElementById('projectSuggestions').innerHTML =
+        projects.map(p => `<option value="${p}">`).join('');
+    }
+
+    function getFilteredItems() {
+      const val = document.getElementById('projectFilter').value;
+      return val === 'ALL' ? allItems : allItems.filter(i => i.project === val);
+    }
+
+    function render() {
+      const filtered = getFilteredItems();
+
+      // 統計卡片
+      const todo = filtered.filter(i => i.status === '待辦').length;
+      const doing = filtered.filter(i => i.status === '進行中').length;
+      const done = filtered.filter(i => i.status === '已完成').length;
+      document.getElementById('stats').innerHTML = `
+        <div class="bg-white p-3 rounded-xl border"><div class="text-xs text-slate-500">待辦</div><div class="text-xl font-bold">${todo}</div></div>
+        <div class="bg-white p-3 rounded-xl border"><div class="text-xs text-blue-500">進行中</div><div class="text-xl font-bold text-blue-600">${doing}</div></div>
+        <div class="bg-white p-3 rounded-xl border"><div class="text-xs text-emerald-500">已完成</div><div class="text-xl font-bold text-emerald-600">${done}</div></div>
+      `;
+
+      const listEl = document.getElementById('listView');
+      const kanbanEl = document.getElementById('kanbanView');
+
+      if (currentView === 'list') {
+        kanbanEl.classList.add('hidden');
+        listEl.classList.remove('hidden');
+        renderListView(filtered, listEl);
+      } else {
+        listEl.classList.add('hidden');
+        kanbanEl.classList.remove('hidden');
+        renderKanbanView(filtered, kanbanEl);
+      }
+    }
+
+    // 視圖 1：依專案分組 + 進度條
+    function renderListView(items, container) {
+      if (!items.length) {
+        container.innerHTML = '<div class="text-center py-10 text-slate-400 bg-white rounded-xl border">尚無項目，點右上角新增吧！</div>';
+        return;
+      }
+      const groups = {};
+      items.forEach(item => {
+        const key = item.project || '未分類';
+        if (!groups[key]) groups[key] = [];
+        groups[key].push(item);
+      });
+
+      container.innerHTML = Object.entries(groups).map(([project, groupItems]) => {
+        const doneCount = groupItems.filter(i => i.status === '已完成').length;
+        const pct = Math.round((doneCount / groupItems.length) * 100);
+        return `
+          <section class="bg-white rounded-xl border p-4 shadow-sm">
+            <div class="flex items-center justify-between mb-2">
+              <h2 class="font-bold text-slate-900">${project}</h2>
+              <span class="text-xs font-medium text-slate-500">${doneCount} / ${groupItems.length} 完成（${pct}%）</span>
+            </div>
+            <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden mb-4">
+              <div class="h-full bg-emerald-500 transition-all duration-300" style="width:${pct}%"></div>
+            </div>
+            <div class="divide-y">
+              ${groupItems.map(item => `
+                <div class="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                  <div class="space-y-1 flex-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-xs font-medium px-2 py-0.5 rounded ${STATUS_BADGE[item.status] || 'bg-slate-100'}">${item.status}</span>
+                      <span class="font-medium text-sm ${item.status === '已完成' ? 'line-through text-slate-400' : 'text-slate-900'}">${item.title}</span>
+                      ${item.remind ? '<span class="text-xs text-amber-600">📅</span>' : ''}
+                    </div>
+                    ${item.dueDate ? `<div class="text-xs text-slate-500">⏰ ${String(item.dueDate).replace('T', ' ').slice(0, 16)}</div>` : ''}
+                    ${item.note ? `<p class="text-xs text-slate-600 whitespace-pre-wrap">${item.note}</p>` : ''}
+                  </div>
+                  <div class="flex gap-1.5 shrink-0">
+                    <button onclick='editItem(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="px-2.5 py-1 text-xs border rounded-lg hover:bg-slate-50">編輯</button>
+                    <button onclick="deleteItem('${item.id}')" class="px-2.5 py-1 text-xs border border-red-200 text-red-600 rounded-lg hover:bg-red-50">刪除</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </section>
+        `;
+      }).join('');
+    }
+
+    // 視圖 2：三欄拖拉看板
+    function renderKanbanView(items, container) {
+      container.innerHTML = STATUSES.map(status => {
+        const colItems = items.filter(i => i.status === status);
+        return `
+          <div class="bg-slate-100 rounded-xl p-3 min-h-[260px] flex flex-col"
+               ondragover="event.preventDefault(); this.classList.add('ring-2','ring-slate-400')"
+               ondragleave="this.classList.remove('ring-2','ring-slate-400')"
+               ondrop="handleDrop(event, '${status}', this)">
+            <div class="flex items-center justify-between mb-3 px-1">
+              <h3 class="text-sm font-bold text-slate-700">${status}</h3>
+              <span class="text-xs text-slate-500 bg-white px-2 py-0.5 rounded-full">${colItems.length}</span>
+            </div>
+            <div class="space-y-2.5 flex-1">
+              ${colItems.map(item => `
+                <div draggable="true"
+                     ondragstart="draggedId='${item.id}'"
+                     class="bg-white p-3 rounded-lg border shadow-sm cursor-grab active:cursor-grabbing space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[11px] font-medium px-1.5 py-0.5 rounded bg-slate-800 text-white">${item.project || '未分類'}</span>
+                    ${item.remind ? '<span class="text-xs text-amber-600">📅</span>' : ''}
+                  </div>
+                  <div class="text-sm font-semibold text-slate-900">${item.title}</div>
+                  ${item.dueDate ? `<div class="text-xs text-slate-500">⏰ ${String(item.dueDate).replace('T', ' ').slice(0, 16)}</div>` : ''}
+                  <div class="flex justify-end gap-1 pt-1">
+                    <button onclick='editItem(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="text-xs text-slate-500 hover:text-slate-900 px-1">編輯</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function handleDrop(e, newStatus, colEl) {
+      e.preventDefault();
+      colEl.classList.remove('ring-2', 'ring-slate-400');
+      const item = allItems.find(i => i.id === draggedId);
+      if (!item || item.status === newStatus) return;
+
+      // 先做樂觀更新，拖過去畫面馬上動
+      const oldStatus = item.status;
+      item.status = newStatus;
+      render();
+
+      try {
+        await fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ ...item, token: API_TOKEN, action: 'update' })
+        });
+      } catch (err) {
+        alert('狀態更新失敗，已還原：' + err.message);
+        item.status = oldStatus;
+        render();
+      }
+    }
+
+    function openModal() {
+      document.getElementById('modalTitle').textContent = '新增項目';
+      document.getElementById('taskForm').reset();
+      document.getElementById('itemId').value = '';
+      document.getElementById('modal').classList.remove('hidden');
+      document.getElementById('modal').classList.add('flex');
+    }
+
+    function editItem(item) {
+      document.getElementById('modalTitle').textContent = '編輯項目';
+      document.getElementById('itemId').value = item.id;
+      document.getElementById('project').value = item.project || '';
+      document.getElementById('title').value = item.title || '';
+      document.getElementById('status').value = item.status || '待辦';
+      document.getElementById('note').value = item.note || '';
+      document.getElementById('remind').checked = !!item.remind;
+      document.getElementById('dueDate').value = item.dueDate ? String(item.dueDate).slice(0, 16) : '';
+      document.getElementById('modal').classList.remove('hidden');
+      document.getElementById('modal').classList.add('flex');
+    }
+
+    function closeModal() {
+      document.getElementById('modal').classList.add('hidden');
+      document.getElementById('modal').classList.remove('flex');
+    }
+
+    document.getElementById('taskForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('saveBtn');
+      btn.disabled = true; btn.textContent = '儲存中...';
+
+      const id = document.getElementById('itemId').value;
+      const payload = {
+        token: API_TOKEN,
+        action: id ? 'update' : 'add',
+        id,
+        project: document.getElementById('project').value.trim(),
+        title: document.getElementById('title').value.trim(),
+        status: document.getElementById('status').value,
+        dueDate: document.getElementById('dueDate').value,
+        remind: document.getElementById('remind').checked,
+        note: document.getElementById('note').value.trim()
+      };
+
+      try {
+        await fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+        closeModal();
+        await loadTasks();
+      } catch (err) {
+        alert('儲存失敗：' + err.message);
+      } finally {
+        btn.disabled = false; btn.textContent = '儲存';
+      }
+    });
+
+    async function deleteItem(id) {
+      if (!confirm('確定要刪除這個項目（及對應的日曆提醒）嗎？')) return;
+      try {
+        await fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ token: API_TOKEN, action: 'delete', id })
+        });
+        await loadTasks();
+      } catch (err) {
+        alert('刪除失敗：' + err.message);
+      }
+    }
+
+    document.getElementById('projectFilter').addEventListener('change', render);
+    loadTasks();
+  </script>
+</body>
+</html>
