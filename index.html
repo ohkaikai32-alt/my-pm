@@ -1,11 +1,15 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>個人專案管理</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 支援手機觸控拖拉的 SortableJS -->
+  <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
 </head>
+
 <body class="bg-slate-50 text-slate-800 min-h-screen p-4 md:p-8">
   <div class="max-w-5xl mx-auto">
     <!-- Header -->
@@ -17,14 +21,21 @@
       <div class="flex flex-wrap items-center gap-2">
         <!-- 視圖切換 -->
         <div class="inline-flex rounded-lg border bg-white p-1">
-          <button id="btnList" onclick="switchView('list')" class="px-3 py-1.5 text-sm rounded-md font-medium bg-slate-900 text-white">清單與進度</button>
-          <button id="btnKanban" onclick="switchView('kanban')" class="px-3 py-1.5 text-sm rounded-md font-medium text-slate-600 hover:text-slate-900">看板拖拉</button>
+          <button id="btnList" onclick="switchView('list')"
+            class="px-3 py-1.5 text-sm rounded-md font-medium bg-slate-900 text-white">清單與進度</button>
+          <button id="btnKanban" onclick="switchView('kanban')"
+            class="px-3 py-1.5 text-sm rounded-md font-medium text-slate-600 hover:text-slate-900">看板拖拉</button>
         </div>
         <select id="projectFilter" class="px-3 py-2 border rounded-lg bg-white text-sm">
           <option value="ALL">所有專案</option>
         </select>
-        <button onclick="openModal()" class="px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-medium hover:bg-slate-700">
+        <button onclick="openModal()"
+          class="px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-medium hover:bg-slate-700">
           ＋ 新增項目
+        </button>
+        <button onclick="resetToken()" title="清除此裝置記憶的密碼"
+          class="px-3 py-2 border bg-white text-slate-500 rounded-lg text-sm hover:text-slate-900 hover:bg-slate-50">
+          重設密碼
         </button>
       </div>
     </header>
@@ -50,7 +61,8 @@
         <input type="hidden" id="itemId" />
         <div>
           <label class="block text-xs font-medium text-slate-600 mb-1">專案名稱</label>
-          <input id="project" list="projectSuggestions" required placeholder="例如：證照考試、副業經營" class="w-full px-3 py-2 border rounded-lg text-sm" />
+          <input id="project" list="projectSuggestions" required placeholder="例如：證照考試、副業經營"
+            class="w-full px-3 py-2 border rounded-lg text-sm" />
           <datalist id="projectSuggestions"></datalist>
         </div>
         <div>
@@ -77,21 +89,23 @@
         </label>
         <div>
           <label class="block text-xs font-medium text-slate-600 mb-1">備註</label>
-          <textarea id="note" rows="3" placeholder="補充細節、連結或注意事項..." class="w-full px-3 py-2 border rounded-lg text-sm"></textarea>
+          <textarea id="note" rows="3" placeholder="補充細節、連結或注意事項..."
+            class="w-full px-3 py-2 border rounded-lg text-sm"></textarea>
         </div>
         <div class="flex justify-end gap-2 pt-3">
           <button type="button" onclick="closeModal()" class="px-4 py-2 border rounded-lg text-sm">取消</button>
-          <button type="submit" id="saveBtn" class="px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-medium">儲存</button>
+          <button type="submit" id="saveBtn"
+            class="px-4 py-2 bg-slate-900 text-white rounded-lg text-sm font-medium">儲存</button>
         </div>
       </form>
     </div>
   </div>
 
   <script>
-    // ======= 請替換成你的 GAS 部署資訊 =======
-    const API_URL = 'https://script.google.com/macros/s/AKfycbyvXTcTB1X2alHY2UpYBWNNJ-Rm2uBKUWduzHyAkG701XVCOF4IVg4R6QxwifzupCPIxg/exec';
-    const API_TOKEN = 'OHKAIKAI';
-    // =========================================
+    // ======= 這裡只需替換你的 GAS 部署網址（密碼改由裝置記憶，不寫死在此） =======
+    const API_URL = 'https://script.google.com/macros/s/你的ID/exec';
+    let API_TOKEN = localStorage.getItem('PM_API_TOKEN') || '';
+    // =========================================================================
 
     const STATUSES = ['待辦', '進行中', '已完成'];
     const STATUS_BADGE = {
@@ -102,14 +116,42 @@
 
     let allItems = [];
     let currentView = 'list';
-    let draggedId = null;
+    let sortableInstances = [];
+
+    function ensureToken() {
+      if (!API_TOKEN) {
+        const input = prompt('請輸入系統通關密語（只需輸入一次，將記在此裝置）：');
+        if (input && input.trim()) {
+          API_TOKEN = input.trim();
+          localStorage.setItem('PM_API_TOKEN', API_TOKEN);
+        }
+      }
+      return API_TOKEN;
+    }
+
+    function resetToken() {
+      localStorage.removeItem('PM_API_TOKEN');
+      API_TOKEN = '';
+      location.reload();
+    }
 
     async function loadTasks() {
+      if (!ensureToken()) {
+        document.getElementById('loading').textContent = '未輸入通關密語，請重新整理網頁或點右上角「重設密碼」。';
+        return;
+      }
       document.getElementById('loading').classList.remove('hidden');
       try {
         const res = await fetch(`${API_URL}?token=${encodeURIComponent(API_TOKEN)}`);
         const data = await res.json();
-        if (!data.ok) throw new Error(data.error);
+        if (!data.ok) {
+          if (data.error === 'Unauthorized') {
+            alert('密碼錯誤，請重新輸入');
+            resetToken();
+            return;
+          }
+          throw new Error(data.error);
+        }
         allItems = data.items || [];
         updateProjectFilters();
         render();
@@ -136,16 +178,22 @@
       const filter = document.getElementById('projectFilter');
       const current = filter.value;
       filter.innerHTML = '<option value="ALL">所有專案</option>' +
-        projects.map(p => `<option value="${p}">${p}</option>`).join('');
+        projects.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
       if (projects.includes(current)) filter.value = current;
 
       document.getElementById('projectSuggestions').innerHTML =
-        projects.map(p => `<option value="${p}">`).join('');
+        projects.map(p => `<option value="${escapeHtml(p)}">`).join('');
     }
 
     function getFilteredItems() {
       const val = document.getElementById('projectFilter').value;
       return val === 'ALL' ? allItems : allItems.filter(i => i.project === val);
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
     }
 
     function render() {
@@ -194,7 +242,7 @@
         return `
           <section class="bg-white rounded-xl border p-4 shadow-sm">
             <div class="flex items-center justify-between mb-2">
-              <h2 class="font-bold text-slate-900">${project}</h2>
+              <h2 class="font-bold text-slate-900">${escapeHtml(project)}</h2>
               <span class="text-xs font-medium text-slate-500">${doneCount} / ${groupItems.length} 完成（${pct}%）</span>
             </div>
             <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden mb-4">
@@ -205,15 +253,15 @@
                 <div class="py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                   <div class="space-y-1 flex-1">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="text-xs font-medium px-2 py-0.5 rounded ${STATUS_BADGE[item.status] || 'bg-slate-100'}">${item.status}</span>
-                      <span class="font-medium text-sm ${item.status === '已完成' ? 'line-through text-slate-400' : 'text-slate-900'}">${item.title}</span>
+                      <span class="text-xs font-medium px-2 py-0.5 rounded ${STATUS_BADGE[item.status] || 'bg-slate-100'}">${escapeHtml(item.status)}</span>
+                      <span class="font-medium text-sm ${item.status === '已完成' ? 'line-through text-slate-400' : 'text-slate-900'}">${escapeHtml(item.title)}</span>
                       ${item.remind ? '<span class="text-xs text-amber-600">📅</span>' : ''}
                     </div>
-                    ${item.dueDate ? `<div class="text-xs text-slate-500">⏰ ${String(item.dueDate).replace('T', ' ').slice(0, 16)}</div>` : ''}
-                    ${item.note ? `<p class="text-xs text-slate-600 whitespace-pre-wrap">${item.note}</p>` : ''}
+                    ${item.dueDate ? `<div class="text-xs text-slate-500">⏰ ${escapeHtml(String(item.dueDate).replace('T', ' ').slice(0, 16))}</div>` : ''}
+                    ${item.note ? `<p class="text-xs text-slate-600 whitespace-pre-wrap">${escapeHtml(item.note)}</p>` : ''}
                   </div>
                   <div class="flex gap-1.5 shrink-0">
-                    <button onclick='editItem(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="px-2.5 py-1 text-xs border rounded-lg hover:bg-slate-50">編輯</button>
+                    <button onclick="editItemById('${item.id}')" class="px-2.5 py-1 text-xs border rounded-lg hover:bg-slate-50">編輯</button>
                     <button onclick="deleteItem('${item.id}')" class="px-2.5 py-1 text-xs border border-red-200 text-red-600 rounded-lg hover:bg-red-50">刪除</button>
                   </div>
                 </div>
@@ -224,32 +272,30 @@
       }).join('');
     }
 
-    // 視圖 2：三欄拖拉看板
+    // 視圖 2：三欄拖拉看板（支援手機觸控）
     function renderKanbanView(items, container) {
+      sortableInstances.forEach(s => s.destroy());
+      sortableInstances = [];
+
       container.innerHTML = STATUSES.map(status => {
         const colItems = items.filter(i => i.status === status);
         return `
-          <div class="bg-slate-100 rounded-xl p-3 min-h-[260px] flex flex-col"
-               ondragover="event.preventDefault(); this.classList.add('ring-2','ring-slate-400')"
-               ondragleave="this.classList.remove('ring-2','ring-slate-400')"
-               ondrop="handleDrop(event, '${status}', this)">
+          <div class="bg-slate-100 rounded-xl p-3 min-h-[260px] flex flex-col">
             <div class="flex items-center justify-between mb-3 px-1">
               <h3 class="text-sm font-bold text-slate-700">${status}</h3>
               <span class="text-xs text-slate-500 bg-white px-2 py-0.5 rounded-full">${colItems.length}</span>
             </div>
-            <div class="space-y-2.5 flex-1">
+            <div class="kanban-col space-y-2.5 flex-1 min-h-[180px]" data-status="${status}">
               ${colItems.map(item => `
-                <div draggable="true"
-                     ondragstart="draggedId='${item.id}'"
-                     class="bg-white p-3 rounded-lg border shadow-sm cursor-grab active:cursor-grabbing space-y-1.5">
+                <div data-id="${item.id}" class="bg-white p-3 rounded-lg border shadow-sm cursor-grab active:cursor-grabbing space-y-1.5 touch-manipulation">
                   <div class="flex items-center justify-between gap-2">
-                    <span class="text-[11px] font-medium px-1.5 py-0.5 rounded bg-slate-800 text-white">${item.project || '未分類'}</span>
+                    <span class="text-[11px] font-medium px-1.5 py-0.5 rounded bg-slate-800 text-white">${escapeHtml(item.project || '未分類')}</span>
                     ${item.remind ? '<span class="text-xs text-amber-600">📅</span>' : ''}
                   </div>
-                  <div class="text-sm font-semibold text-slate-900">${item.title}</div>
-                  ${item.dueDate ? `<div class="text-xs text-slate-500">⏰ ${String(item.dueDate).replace('T', ' ').slice(0, 16)}</div>` : ''}
-                  <div class="flex justify-end gap-1 pt-1">
-                    <button onclick='editItem(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="text-xs text-slate-500 hover:text-slate-900 px-1">編輯</button>
+                  <div class="text-sm font-semibold text-slate-900">${escapeHtml(item.title)}</div>
+                  ${item.dueDate ? `<div class="text-xs text-slate-500">⏰ ${escapeHtml(String(item.dueDate).replace('T', ' ').slice(0, 16))}</div>` : ''}
+                  <div class="flex justify-end gap-2 pt-1">
+                    <button onclick="editItemById('${item.id}')" class="text-xs text-slate-500 hover:text-slate-900 px-1">編輯</button>
                   </div>
                 </div>
               `).join('')}
@@ -257,30 +303,42 @@
           </div>
         `;
       }).join('');
-    }
 
-    async function handleDrop(e, newStatus, colEl) {
-      e.preventDefault();
-      colEl.classList.remove('ring-2', 'ring-slate-400');
-      const item = allItems.find(i => i.id === draggedId);
-      if (!item || item.status === newStatus) return;
+      // 綁定 SortableJS（滑鼠＋手機長按皆可拖曳）
+      container.querySelectorAll('.kanban-col').forEach(col => {
+        const instance = new Sortable(col, {
+          group: 'kanban',
+          animation: 150,
+          delay: 120,
+          delayOnTouchOnly: true,
+          ghostClass: 'opacity-40',
+          onEnd: async (evt) => {
+            const id = evt.item.dataset.id;
+            const newStatus = evt.to.dataset.status;
+            const item = allItems.find(i => i.id === id);
+            if (!item || item.status === newStatus) return;
 
-      // 先做樂觀更新，拖過去畫面馬上動
-      const oldStatus = item.status;
-      item.status = newStatus;
-      render();
+            const oldStatus = item.status;
+            item.status = newStatus;
+            render();
 
-      try {
-        await fetch(API_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ ...item, token: API_TOKEN, action: 'update' })
+            try {
+              const res = await fetch(API_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ ...item, token: API_TOKEN, action: 'update' })
+              });
+              const data = await res.json();
+              if (!data.ok) throw new Error(data.error);
+            } catch (err) {
+              alert('狀態更新失敗，已還原：' + err.message);
+              item.status = oldStatus;
+              render();
+            }
+          }
         });
-      } catch (err) {
-        alert('狀態更新失敗，已還原：' + err.message);
-        item.status = oldStatus;
-        render();
-      }
+        sortableInstances.push(instance);
+      });
     }
 
     function openModal() {
@@ -291,7 +349,9 @@
       document.getElementById('modal').classList.add('flex');
     }
 
-    function editItem(item) {
+    function editItemById(id) {
+      const item = allItems.find(i => i.id === id);
+      if (!item) return;
       document.getElementById('modalTitle').textContent = '編輯項目';
       document.getElementById('itemId').value = item.id;
       document.getElementById('project').value = item.project || '';
@@ -311,6 +371,7 @@
 
     document.getElementById('taskForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!ensureToken()) return;
       const btn = document.getElementById('saveBtn');
       btn.disabled = true; btn.textContent = '儲存中...';
 
@@ -328,11 +389,13 @@
       };
 
       try {
-        await fetch(API_URL, {
+        const res = await fetch(API_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify(payload)
         });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error);
         closeModal();
         await loadTasks();
       } catch (err) {
@@ -345,11 +408,13 @@
     async function deleteItem(id) {
       if (!confirm('確定要刪除這個項目（及對應的日曆提醒）嗎？')) return;
       try {
-        await fetch(API_URL, {
+        const res = await fetch(API_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({ token: API_TOKEN, action: 'delete', id })
         });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error);
         await loadTasks();
       } catch (err) {
         alert('刪除失敗：' + err.message);
@@ -360,4 +425,5 @@
     loadTasks();
   </script>
 </body>
+
 </html>
