@@ -341,12 +341,18 @@
       });
     }
 
-    function openModal() {
-      document.getElementById('modalTitle').textContent = '新增項目';
+ function openModal(presetProject = '') {
+      document.getElementById('modalTitle').textContent = presetProject ? `新增項目（${presetProject}）` : '新增項目';
       document.getElementById('taskForm').reset();
       document.getElementById('itemId').value = '';
+      if (presetProject) {
+        document.getElementById('project').value = presetProject;
+      }
       document.getElementById('modal').classList.remove('hidden');
       document.getElementById('modal').classList.add('flex');
+      setTimeout(() => {
+        document.getElementById(presetProject ? 'title' : 'project').focus();
+      }, 50);
     }
 
     function editItemById(id) {
