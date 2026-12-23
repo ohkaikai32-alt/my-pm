@@ -241,9 +241,14 @@
         const pct = Math.round((doneCount / groupItems.length) * 100);
         return `
           <section class="bg-white rounded-xl border p-4 shadow-sm">
-            <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center justify-between gap-2 mb-2">
               <h2 class="font-bold text-slate-900">${escapeHtml(project)}</h2>
-              <span class="text-xs font-medium text-slate-500">${doneCount} / ${groupItems.length} 完成（${pct}%）</span>
+              <div class="flex items-center gap-3">
+                <span class="text-xs font-medium text-slate-500">${doneCount} / ${groupItems.length} 完成（${pct}%）</span>
+                <button onclick="openModal('${escapeHtml(project).replace(/'/g, "\\'")}')" class="px-2.5 py-1 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-700">
+                  ＋ 新增
+                </button>
+              </div>
             </div>
             <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden mb-4">
               <div class="h-full bg-emerald-500 transition-all duration-300" style="width:${pct}%"></div>
